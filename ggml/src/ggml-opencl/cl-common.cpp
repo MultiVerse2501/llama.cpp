@@ -21,7 +21,7 @@ std::string read_file(const std::string &path) {
 // when the compiler returns CL_OUT_OF_HOST_MEMORY/CL_OUT_OF_RESOURCES (seen with DK>=256/512)
 // for FA programs, do clFinish the queue to free up resources, then rebuild (up to 3x)
 // if retry_queue is provided
-cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev, const char* program_buffer, const std::string &compile_opts, bool fatal, const char *tag, cl_command_queue retry_queue) {
+static cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev, const char* program_buffer, const std::string &compile_opts, bool fatal, const char *tag, cl_command_queue retry_queue) {
     if (tag) { GGML_LOG_INFO("ggml_opencl: compiling %s\n", tag); }
     cl_program p;
     char *program_log;
@@ -69,7 +69,7 @@ cl_program build_program_from_source_ex(cl_context ctx, cl_device_id dev, const 
     return NULL;
 }
 
-cl_program build_program_from_source(ggml_backend_opencl_context * backend_ctx, const char* program_buffer, const std::string &compile_opts, bool fatal) {
+cl_program build_program_from_source(ggml_backend_opencl_context * backend_ctx, const char* program_buffer, const std::string &compile_opts, bool fatal, const char *tag, cl_command_queue retry_queue) {
     cl_context   ctx = backend_ctx->context;
     cl_device_id dev = backend_ctx->device;
 
@@ -81,7 +81,7 @@ cl_program build_program_from_source(ggml_backend_opencl_context * backend_ctx, 
         return p_cached;
     }
 
-    cl_program p = build_program_from_source_ex(ctx, dev, program_buffer, compile_opts, fatal);
+    cl_program p = build_program_from_source_ex(ctx, dev, program_buffer, compile_opts, fatal, tag, retry_queue);
 
     // Best-effort save of the freshly-built binary (no-op if cache disabled).
     if (p != nullptr) {
