@@ -31,7 +31,8 @@ extern "C" {
 #define HMX_FA_DMA_CACHE_SIZE  4
 
 
-#define HTP_FA_M_INITIAL_VAL  -10000.0f
+// Stay above the FP16 mask sentinel (-65504) so a fully masked block does not get exp2(0).
+#define HTP_FA_M_INITIAL_VAL  -61440.0f
 
 enum htp_fa_kernel_type {
     HTP_FA_KERNEL_UNSUPPORTED = 0,
