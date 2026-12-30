@@ -1033,63 +1033,70 @@ static void htp_kparams_solve_hvx_mm(
         const bool k_align = (ne10 % htp_tensor_get_tile_k(wtype) == 0);
 
         if (is_matmul_id) {
-            kparams->kernel_type  = (src1_nrows < (int) n_hvx)
-                                  ? HTP_MM_KERNEL_HVX_QUANT_BLOCK : HTP_MM_KERNEL_HVX_QUANT_ROW;
             kparams->act_row_size = htp_mm_tiled_act_row_size(wtype, ne10);
 
             struct htp_mm_hvx_vtcm_layout L;
-            uint32_t max_prefetch    = (src1_nrows > HTP_MM_HMX_MIN_NROWS) ? 2 : 16;
-            uint32_t best_n_prefetch = 2;
-            for (uint32_t d = max_prefetch; d >= 2; d /= 2) {
-                htp_mm_hvx_vtcm_layout_build_ex(
-                    &L, kparams->kernel_type, wtype, ne10, src1_nrows, n_hvx,
-                    dst_row_size, src0->nb[1], act_elem_size, 0, scale_size, 0, 0, d, true, false
-                );
-                if (L.total_bytes <= vtcm_budget) {
-                    best_n_prefetch = d;
-                    break;
-                }
-            }
-            if (L.total_bytes > vtcm_budget) {
-                kparams->kernel_type = HTP_MM_KERNEL_UNSUPPORTED;
-                return;
-            }
-            kparams->n_prefetch      = best_n_prefetch;
-            kparams->vtcm_size       = L.total_bytes;
-            kparams->vtcm_bias_size  = 0;
-            kparams->vtcm_scale_size = (int32_t) L.scale_bytes;
-            return;
-        } else {
-            if (k_align && opt_mm_select >= 1) {
-                kparams->act_row_size = htp_mm_tiled_act_row_size(wtype, ne10);
-                kparams->kernel_type  = (src1_nrows < (int) n_hvx)
+            uint32_t max_prefetch = (src1_nrows > HTP_MM_HMX_MIN_NROWS) ? 2 : 16;
+            for (uint32_t hvx = n_hvx; hvx >= 1; --hvx) {
+                kparams->kernel_type = (src1_nrows < (int) hvx)
                                       ? HTP_MM_KERNEL_HVX_QUANT_BLOCK : HTP_MM_KERNEL_HVX_QUANT_ROW;
-
-                struct htp_mm_hvx_vtcm_layout L;
-                uint32_t max_prefetch    = (src1_nrows > HTP_MM_HMX_MIN_NROWS) ? 2 : 16;
                 uint32_t best_n_prefetch = 2;
                 for (uint32_t d = max_prefetch; d >= 2; d /= 2) {
                     htp_mm_hvx_vtcm_layout_build_ex(
-                        &L, kparams->kernel_type, wtype, ne10, src1_nrows, n_hvx,
-                        dst_row_size, src0->nb[1], act_elem_size, bias_row_size, scale_size, norm_size, gate_elem_size, d, false, false
+                        &L, kparams->kernel_type, wtype, ne10, src1_nrows, hvx,
+                        dst_row_size, src0->nb[1], act_elem_size, 0, scale_size, 0, 0, d, true, false
                     );
                     if (L.total_bytes <= vtcm_budget) {
                         best_n_prefetch = d;
                         break;
                     }
                 }
+                if (L.total_bytes > vtcm_budget) {
+                    continue;
+                }
+                kparams->n_hvx           = hvx;
+                kparams->n_prefetch      = best_n_prefetch;
+                kparams->vtcm_size       = L.total_bytes;
+                kparams->vtcm_bias_size  = 0;
+                kparams->vtcm_scale_size = (int32_t) L.scale_bytes;
+                return;
+            }
+            kparams->kernel_type = HTP_MM_KERNEL_UNSUPPORTED;
+            return;
+        } else {
+            if (k_align && opt_mm_select >= 1) {
+                kparams->act_row_size = htp_mm_tiled_act_row_size(wtype, ne10);
 
-                uint32_t m_chunk = 0;
-                if (htp_mm_hvx_solve_vtcm_params_ex(
-                        kparams->kernel_type, wtype, ne10, src1_nrows, n_hvx,
-                        dst_row_size, src0->nb[1], act_elem_size, bias_row_size, scale_size, norm_size, gate_elem_size, best_n_prefetch, vtcm_budget,
-                        &L, &m_chunk)) {
-                    kparams->n_prefetch      = best_n_prefetch;
-                    kparams->m_chunk         = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
-                    kparams->vtcm_size       = L.total_bytes;
-                    kparams->vtcm_bias_size  = L.bias_bytes;
-                    kparams->vtcm_scale_size = (int32_t) L.scale_bytes;
-                    return;
+                struct htp_mm_hvx_vtcm_layout L;
+                uint32_t max_prefetch = (src1_nrows > HTP_MM_HMX_MIN_NROWS) ? 2 : 16;
+                for (uint32_t hvx = n_hvx; hvx >= 1; --hvx) {
+                    kparams->kernel_type = (src1_nrows < (int) hvx)
+                                          ? HTP_MM_KERNEL_HVX_QUANT_BLOCK : HTP_MM_KERNEL_HVX_QUANT_ROW;
+                    uint32_t best_n_prefetch = 2;
+                    for (uint32_t d = max_prefetch; d >= 2; d /= 2) {
+                        htp_mm_hvx_vtcm_layout_build_ex(
+                            &L, kparams->kernel_type, wtype, ne10, src1_nrows, hvx,
+                            dst_row_size, src0->nb[1], act_elem_size, bias_row_size, scale_size, norm_size, gate_elem_size, d, false, false
+                        );
+                        if (L.total_bytes <= vtcm_budget) {
+                            best_n_prefetch = d;
+                            break;
+                        }
+                    }
+
+                    uint32_t m_chunk = 0;
+                    if (htp_mm_hvx_solve_vtcm_params_ex(
+                            kparams->kernel_type, wtype, ne10, src1_nrows, hvx,
+                            dst_row_size, src0->nb[1], act_elem_size, bias_row_size, scale_size, norm_size, gate_elem_size, best_n_prefetch, vtcm_budget,
+                            &L, &m_chunk)) {
+                        kparams->n_hvx           = hvx;
+                        kparams->n_prefetch      = best_n_prefetch;
+                        kparams->m_chunk         = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
+                        kparams->vtcm_size       = L.total_bytes;
+                        kparams->vtcm_bias_size  = L.bias_bytes;
+                        kparams->vtcm_scale_size = (int32_t) L.scale_bytes;
+                        return;
+                    }
                 }
             }
 
@@ -1111,17 +1118,20 @@ static void htp_kparams_solve_hvx_mm(
         }
         struct htp_mm_hvx_vtcm_layout L;
         uint32_t m_chunk = 0;
-        if (htp_mm_hvx_solve_vtcm_params_ex(
-                ktype, wtype, ne10, src1_nrows, n_hvx,
-                dst_row_size, src0->nb[1], act_elem_size, bias_row_size, 0, norm_size, gate_elem_size, 16, vtcm_budget,
-                &L, &m_chunk)) {
-            kparams->kernel_type    = ktype;
-            kparams->m_chunk        = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
-            kparams->act_row_size   = hex_round_up(ne10 * act_elem, 128);
-            kparams->vtcm_size      = L.total_bytes;
-            kparams->vtcm_bias_size = L.bias_bytes;
-            kparams->n_prefetch     = 16;
-            return;
+        for (uint32_t hvx = n_hvx; hvx >= 1; --hvx) {
+            if (htp_mm_hvx_solve_vtcm_params_ex(
+                    ktype, wtype, ne10, src1_nrows, hvx,
+                    dst_row_size, src0->nb[1], act_elem_size, bias_row_size, 0, norm_size, gate_elem_size, 16, vtcm_budget,
+                    &L, &m_chunk)) {
+                kparams->n_hvx          = hvx;
+                kparams->kernel_type    = ktype;
+                kparams->m_chunk        = (m_chunk < (uint32_t) src1_nrows) ? m_chunk : 0;
+                kparams->act_row_size   = hex_round_up(ne10 * act_elem, 128);
+                kparams->vtcm_size      = L.total_bytes;
+                kparams->vtcm_bias_size = L.bias_bytes;
+                kparams->n_prefetch     = 16;
+                return;
+            }
         }
     }
 
@@ -1496,8 +1506,6 @@ static bool htp_kparams_solve_mmnx(
 
     {
         const int     act_nrows     = ne11 * ne12 * ne13;
-        const int32_t hvx_ktype     = (act_nrows < (int) n_hvx)
-                                    ? HTP_MM_KERNEL_HVX_QUANT_BLOCK : HTP_MM_KERNEL_HVX_QUANT_ROW;
         const size_t  act_row_size  = htp_mm_tiled_act_row_size(wtype, ne10);
         const size_t  act_elem_size = ggml_type_size(act->type);
         const size_t  src0_row_size = src0->nb[1];
@@ -1505,37 +1513,46 @@ static bool htp_kparams_solve_mmnx(
         const size_t  norm_size     = norm_len ? htp_mm_fused_norm_vtcm_bytes(norm_len) : 0;
 
         const uint32_t max_prefetch = (act_nrows > HTP_MM_HMX_MIN_NROWS) ? 2 : 16;
-        uint32_t best_n_prefetch = 2;
-        for (uint32_t d = max_prefetch; d >= 2; d /= 2) {
+        bool fitted = false;
+        for (uint32_t hvx = n_hvx; hvx >= 1; --hvx) {
+            const int32_t hvx_ktype = (act_nrows < (int) hvx)
+                                    ? HTP_MM_KERNEL_HVX_QUANT_BLOCK : HTP_MM_KERNEL_HVX_QUANT_ROW;
+            uint32_t best_n_prefetch = 2;
+            for (uint32_t d = max_prefetch; d >= 2; d /= 2) {
+                struct htp_mm_hvx_vtcm_layout L;
+                htp_mm_hvx_vtcm_layout_build_ex(
+                    &L, hvx_ktype, wtype, ne10, act_nrows, hvx,
+                    dst_row_size, src0_row_size, act_elem_size, 0, hvx_scale_size, norm_size, gate_elem_size, d, false, true
+                );
+                if (L.total_bytes <= vtcm_budget) {
+                    best_n_prefetch = d;
+                    break;
+                }
+            }
+
             struct htp_mm_hvx_vtcm_layout L;
             htp_mm_hvx_vtcm_layout_build_ex(
-                &L, hvx_ktype, wtype, ne10, act_nrows, n_hvx,
-                dst_row_size, src0_row_size, act_elem_size, 0, hvx_scale_size, norm_size, gate_elem_size, d, false, true
+                &L, hvx_ktype, wtype, ne10, act_nrows, hvx,
+                dst_row_size, src0_row_size, act_elem_size, 0, hvx_scale_size, norm_size, gate_elem_size, best_n_prefetch, false, true
             );
-            if (L.total_bytes <= vtcm_budget) {
-                best_n_prefetch = d;
+
+            if (opt_mm_select >= 1 && L.total_bytes <= vtcm_budget) {
+                kparams->n_hvx             = hvx;
+                kparams->kernel_type       = hvx_ktype;
+                kparams->tile_size         = htp_tensor_get_tile_size(wtype);
+                kparams->aligned_tile_size = htp_mm_hvx_aligned_tile_size(wtype, (uint32_t) ne10);
+                kparams->act_row_size      = act_row_size;
+                kparams->vtcm_bias_size    = 0;
+                kparams->vtcm_scale_size   = (uint32_t) L.scale_bytes;
+                kparams->vtcm_size         = L.total_bytes;
+                kparams->n_prefetch        = best_n_prefetch;
+                kparams->n_weights         = n_weights;
+                kparams->vtcm_wtype        = (uint8_t) wtype;
+                fitted = true;
                 break;
             }
         }
-
-        struct htp_mm_hvx_vtcm_layout L;
-        htp_mm_hvx_vtcm_layout_build_ex(
-            &L, hvx_ktype, wtype, ne10, act_nrows, n_hvx,
-            dst_row_size, src0_row_size, act_elem_size, 0, hvx_scale_size, norm_size, gate_elem_size, best_n_prefetch, false, true
-        );
-
-        if (opt_mm_select >= 1 && L.total_bytes <= vtcm_budget) {
-            kparams->kernel_type       = hvx_ktype;
-            kparams->tile_size         = htp_tensor_get_tile_size(wtype);
-            kparams->aligned_tile_size = htp_mm_hvx_aligned_tile_size(wtype, (uint32_t) ne10);
-            kparams->act_row_size      = act_row_size;
-            kparams->vtcm_bias_size    = 0;
-            kparams->vtcm_scale_size   = (uint32_t) L.scale_bytes;
-            kparams->vtcm_size         = L.total_bytes;
-            kparams->n_prefetch        = best_n_prefetch;
-            kparams->n_weights         = n_weights;
-            kparams->vtcm_wtype        = (uint8_t) wtype;
-        } else {
+        if (!fitted) {
             kparams->kernel_type = HTP_MM_KERNEL_UNSUPPORTED;
             return false;
         }
